@@ -158,7 +158,7 @@ init();
 
 // Public page views are independent of the local trial metrics in usage.js.
 ;(function io011PageView() {
-  const enabled = false; // Enable only in a release approved after gateway and privacy checks.
+  const enabled = true; // Release switch only. Each visitor must still opt in.
   const projectId = 'sttp';
   const origin = 'https://sttp.io011.com';
   const base = 'https://io011.com';

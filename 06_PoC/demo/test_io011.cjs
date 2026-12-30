@@ -31,7 +31,7 @@ async function run(tmp) {
   assert.doesNotMatch(html,/usage\.js|data-engineering-link/);
   const app = web.get('demo/app.js').toString();
   assert.equal(app.split('function io011PageView(').length,2);
-  assert.match(app,/const enabled = (true|false);/);
+  assert.match(app,/const enabled = true;/);
   assert.match(app,/const origin = 'https:\/\/sttp\.io011\.com';/);
   assert.match(app,/const base = 'https:\/\/io011\.com';/);
   const tracker = fs.readFileSync(path.join(io,'public/tracker.js'));
@@ -43,10 +43,7 @@ async function run(tmp) {
   fs.mkdirSync(dataDir);
   const ids = ['sttp','io011','epic','ashares-pk'];
   fs.writeFileSync(path.join(dataDir,'projects.json'),JSON.stringify({projects:ids.map(id => ({id,name:id}))}));
-  const {createAtlasServer} = await import(pathToFileURL(path.join(io,'server/app.mjs')));
-  const atlas = createAtlasServer({root:tmp,config:{host,port:0,dataDir,githubSyncMinutes:0,
-    githubToken:'',pushToken:'',geoProvider:'off',trustGeoHeaders:false,trustProxy:false,
-    visitRateLimitPerHour:3}});
+  let atlas;
   const demo = spawn(process.env.STTP_PYTHON || 'python',['-u','-c',[
     'from serve import Handler, ThreadingHTTPServer',
     'srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)',
@@ -70,24 +67,40 @@ async function run(tmp) {
     res.setHeader('Cache-Control','no-store');
     res.setHeader('Content-Security-Policy',"base-uri 'self'; object-src 'none'; img-src 'self' data:; font-src 'self'; script-src 'self' "+receiver+"; connect-src 'self' "+receiver);
     if (key !== 'demo/app.js') return res.end(web.get(key));
-    // Only the in-memory test copy is enabled, and its destination is always loopback.
+    // Keep the release switch intact except for the disabled control. Never use the real receiver.
     let code = app.replace("'https://io011.com'",JSON.stringify(receiver));
-    code = code.replace(/const enabled = (true|false);/, 'const enabled = '+(mode !== 'off')+';');
+    if (mode === 'off') code = code.replace('const enabled = true;', 'const enabled = false;');
     if (mode !== 'wrong-origin') code = code.replace("'https://sttp.io011.com'",JSON.stringify(origin));
     res.end(code+'\n'+code.slice(code.indexOf(';(function io011PageView()')));
   });
   try {
     const line = (await once(demo.stdout,'data'))[0].toString();
     api = line.match(/http:\/\/127\.0\.0\.1:\d+/)[0];
-    receiver = (await atlas.listen()).url;
     webServer.listen(0,host);
     await once(webServer,'listening');
     origin = url(webServer);
+    // Exercise the real origin check with the local page's ephemeral port.
+    // Change only the STTP origin in a disposable copy of the receiver.
+    const serverDir = path.join(tmp,'server');
+    fs.mkdirSync(serverDir);
+    for (const file of fs.readdirSync(path.join(io,'server'))) {
+      if (!/^[a-z-]+\.mjs$/.test(file)) continue;
+      let source = fs.readFileSync(path.join(io,'server',file),'utf8');
+      if (file === 'app.mjs') {
+        assert.equal(source.split('https://sttp.io011.com').length,2);
+        source = source.replace('https://sttp.io011.com',origin);
+      }
+      fs.writeFileSync(path.join(serverDir,file),source);
+    }
+    const {createAtlasServer} = await import(pathToFileURL(path.join(serverDir,'app.mjs')));
+    atlas = createAtlasServer({root:tmp,config:{host,port:0,dataDir,githubSyncMinutes:0,
+      githubToken:'',pushToken:'',geoProvider:'off',trustGeoHeaders:false,trustProxy:false,
+      visitRateLimitPerHour:3}});
+    receiver = (await atlas.listen()).url;
     const visit = '/api/v1/projects/sttp/visits';
     atlas.server.prependListener('request',(req,res) => {
       if (req.url === '/tracker.js') {
         scripts++;
-        res.setHeader('Access-Control-Allow-Origin',origin);
         if (mode === 'broken') req.url = '/missing.js';
       }
       if (req.method === 'OPTIONS') res.on('finish',() => {
@@ -222,7 +235,7 @@ async function run(tmp) {
     await browser?.close();
     demo.kill();
     webServer.close();
-    await atlas.close();
+    await atlas?.close();
   }
 }
 const temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(),'sttp-test-'));
