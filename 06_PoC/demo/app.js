@@ -155,3 +155,85 @@ async function init() {
   } catch (error) {const box=$('search-results');box.hidden=false;box.innerHTML=`<p>无法加载 Demo 数据：${esc(error.message)}。请通过本地 HTTP 服务启动，参阅使用说明。</p>`;}
 }
 init();
+
+// Public page views are independent of the local trial metrics in usage.js.
+;(function io011PageView() {
+  const enabled = false; // Enable only in a release approved after gateway and privacy checks.
+  const projectId = 'sttp';
+  const origin = 'https://sttp.io011.com';
+  const base = 'https://io011.com';
+  const page = '/demo/';
+  const key = 'sttp.io011.visits.v1';
+  if (!enabled || typeof window === 'undefined' || window.top !== window) return;
+
+  const publicPage = () => location.origin === origin &&
+    [page, page + 'index.html'].includes(location.pathname);
+  const blocked = () => navigator.globalPrivacyControl || navigator.doNotTrack === '1';
+  const panel = $('visit-privacy');
+  const choice = $('visit-consent');
+  if (!publicPage() || !panel || !choice || panel.dataset.bound) return;
+  panel.dataset.bound = 'true';
+  let attempted = false;
+
+  function allowed() {
+    try {
+      return publicPage() && !blocked() && localStorage.getItem(key) === 'yes';
+    } catch { return false; }
+  }
+
+  function start() {
+    if (attempted || !choice.checked || !allowed() || document.readyState !== 'complete') return;
+    attempted = true;
+    try {
+      if (window.Io011Tracker || document.querySelector('script[src*="tracker.js"]')) return;
+      const tag = document.createElement('script');
+      tag.async = true;
+      tag.src = base + '/tracker.js';
+      tag.crossOrigin = 'anonymous';
+      tag.integrity = 'sha384-JD65KGX9xsGpGHbiecfSEqEH9e5j6bf6Qzco0KVfA7KP2qtAlFIZf150Sjq5Tz6F';
+      tag.referrerPolicy = 'no-referrer';
+      tag.dataset.project = projectId;
+      tag.dataset.auto = 'off';
+      tag.dataset.path = page;
+      const timeout = setTimeout(() => { tag.onload = null; }, 10000);
+      tag.onerror = () => clearTimeout(timeout);
+      tag.onload = () => {
+        clearTimeout(timeout);
+        tag.onload = null;
+        try {
+          const api = window.Io011Tracker;
+          if (!choice.checked || !allowed() || api?.projectId !== projectId || api.base !== base) return;
+          void api.track({ path: page, referrer: '' }).catch(() => {});
+        } catch { /* No retry or logging. */ }
+      };
+      document.head.appendChild(tag);
+    } catch { /* Optional statistics must not interrupt exploration. */ }
+  }
+
+  function syncChoice() {
+    choice.checked = allowed();
+    choice.disabled = Boolean(blocked());
+  }
+  choice.addEventListener('change', () => {
+    try {
+      if (choice.checked && !blocked()) localStorage.setItem(key, 'yes');
+      else localStorage.removeItem(key);
+    } catch {
+      choice.checked = false;
+      choice.disabled = true;
+      panel.querySelector('p:last-child').textContent =
+        '浏览器未能保存选择，本页已停用统计。请清除此站点的存储数据以移除此前的许可。';
+      return;
+    }
+    syncChoice();
+    start();
+  });
+  window.addEventListener('storage', e => {
+    if (e.key === key || e.key === null) syncChoice();
+  });
+  window.addEventListener('pageshow', syncChoice);
+  syncChoice();
+  panel.hidden = false;
+  if (document.readyState === 'complete') start();
+  else window.addEventListener('load', start, { once: true });
+})();
